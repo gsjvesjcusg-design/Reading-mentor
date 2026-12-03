@@ -1,0 +1,78 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1b5e20"><link rel="manifest" href="manifest.json"><title>مرشد القراءة</title>
+<style>
+:root{--g:#1b5e20;--bg:#f6f7f4}*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Noto Naskh Arabic',sans-serif;background:var(--bg);color:#222;padding-bottom:70px}
+header{background:var(--g);color:#fff;padding:14px;font-size:18px;position:sticky;top:0;display:flex;justify-content:space-between;align-items:center}
+main{padding:12px}.card{background:#fff;border-radius:12px;padding:12px;margin:8px 0;box-shadow:0 1px 3px #0002}
+button{background:var(--g);color:#fff;border:0;border-radius:10px;padding:12px 14px;font-size:16px;margin:4px 0;width:100%}button.s{background:#e0e6dc;color:#222}
+input,textarea,select{width:100%;padding:10px;font-size:16px;border:1px solid #bbb;border-radius:8px;margin:4px 0;font-family:inherit}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fff;display:flex;border-top:1px solid #ccc}nav button{flex:1;background:none;color:#222;border-radius:0;margin:0;font-size:14px}nav button.a{color:var(--g);font-weight:700}
+.warn{background:#fff3cd;border:1px solid #c90;padding:8px;border-radius:8px;margin:8px 0}.msg{white-space:pre-wrap;line-height:1.7}.me{background:#e8f5e9}.sm{font-size:13px;color:#666}
+</style></head><body>
+<header><span>📚 مرشد القراءة</span><span id="st" class="sm" style="color:#cfc"></span></header><main id="m"></main>
+<nav><button id="n1" onclick="go('lib')">المكتبة</button><button id="n2" onclick="go('add')">إضافة</button><button id="n3" onclick="go('me')">رحلتي</button><button id="n4" onclick="go('set')">إعدادات</button></nav>
+<script type="module">
+import * as pdfjs from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
+pdfjs.GlobalWorkerOptions.workerSrc="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
+const L=localStorage,$=s=>document.querySelector(s);
+const D=()=>JSON.parse(L.getItem('mentor')||'{"sources":[],"days":[]}'),S=d=>L.setItem('mentor',JSON.stringify(d));
+const cfg=()=>JSON.parse(L.getItem('cfg')||'{"key":"","models":["gemini-flash-latest","gemini-3.8-flash","gemini-flash-lite-latest","gemini-3.5-flash-lite"]}');
+const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// ---- AI with retry, fallback, limit handling
+async function ai(prompt,{json=false,history=null,sys=""}={}){
+  const c=cfg();if(!c.key)throw new Error("NOKEY");
+  const contents=history||[{role:"user",parts:[{text:prompt}]}];
+  let quota=0,last="";
+  for(const m of c.models){for(let t=0;t<2;t++){
+    const body={contents,systemInstruction:{parts:[{text:sys||"أنت مرشد وشريك رحلة تعلّم للمستخدم. أجب بالعربية المبسطة (إلا لو طلب غير ذلك)، بوضوح ودقة، ولا تخترع معلومات غير موجودة في المصدر. لو مش متأكد قل ذلك."}]}};
+    if(json)body.generationConfig={responseMimeType:"application/json"};
+    let r;try{r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,{method:"POST",headers:{"x-goog-api-key":c.key,"Content-Type":"application/json"},body:JSON.stringify(body)})}catch(e){last="net";await sleep(1500);continue}
+    if(r.ok){const d=await r.json();const tx=d.candidates?.[0]?.content?.parts?.map(p=>p.text||"").join("")||"";if(tx){$('#st').textContent=m;return tx}last="empty";break}
+    if(r.status==429){quota++;break} if(r.status==503||r.status==500){await sleep(1500*(t+1));continue}
+    if(r.status==404){break} if(r.status==400||r.status==403){throw new Error("KEY:"+r.status)} last=r.status;break}}
+  throw new Error(quota>=c.models.length?"LIMIT":"BUSY:"+last)}
+function errMsg(e){const m=e.message||"";if(m=="NOKEY")return"ضيف مفتاح Gemini من الإعدادات أولًا.";if(m=="LIMIT")return"⚠ وصلت للحد اليومي المجاني. بيتجدد تلقائيًا (حوالي 10 صباحًا بتوقيت القاهرة، 3 صباحًا في الشتاء حسب توقيت المحيط الهادي). تقدر تراجع المحفوظ دلوقتي.";if(m.startsWith("KEY"))return"المفتاح مش مقبول ("+m+"). راجع الإعدادات.";return"الخدمة مشغولة دلوقتي. جرب بعد شوية. ("+m+")"}
+async function run(btn,fn){const o=btn.textContent;btn.disabled=true;btn.textContent="⏳ ...";try{await fn()}catch(e){alert(errMsg(e))}btn.disabled=false;btn.textContent=o}
+function mark(){const d=D(),t=new Date().toISOString().slice(0,10);if(!d.days.includes(t)){d.days.push(t);S(d)}}
+function streak(){const d=D().days;let n=0,x=new Date();while(d.includes(x.toISOString().slice(0,10))){n++;x.setDate(x.getDate()-1)}return n}
+// chunk long text, summarize chapters then combine (cached)
+function chunks(t,n=24000){const o=[];for(let i=0;i<t.length;i+=n)o.push(t.slice(i,i+n));return o}
+async function summarize(s){
+  if(s.summary)return s.summary;
+  if(!s.text){return await ai(`اكتب ملخصًا منظمًا بأهم النقاط عن ${s.type}: "${s.title}". اذكر أولًا سطرًا أن هذا من معرفتك العامة وليس من نص المصدر وقد يحتوي أخطاء.`)}
+  const parts=chunks(s.text),out=[];
+  for(let i=0;i<parts.length;i++)out.push(await ai(`لخّص الجزء ${i+1}/${parts.length} من "${s.title}" في نقاط واضحة:\n\n${parts[i]}`));
+  return out.length==1?out[0]:await ai(`ادمج هذه الملخصات في ملخص واحد منظم لـ"${s.title}": أهم 7 أفكار ثم تفاصيل كل فصل:\n\n${out.join("\n\n")}`)}
+function ctx(s){return s.text?`نص المصدر (مقتطف):\n${s.text.slice(0,60000)}`:`المصدر بالاسم فقط: "${s.title}" (${s.type}). اعتمد على معرفتك العامة وانبّه عند عدم التأكد.`}
+// ---- views
+window.go=v=>{const f={lib,add,me,set}[v];['lib','add','me','set'].forEach((x,i)=>$('#n'+(i+1)).className=x==v?'a':'');f()};
+function lib(){const d=D();$('#m').innerHTML=(d.sources.length?'':'<div class=card>مفيش مصادر لسه. اضغط "إضافة".</div>')+d.sources.map((s,i)=>`<div class=card onclick="src(${i})"><b>${esc(s.title)}</b><div class=sm>${esc(s.type)} · ${s.text?'من النص':'من الاسم فقط'} · اختبارات: ${(s.scores||[]).length}</div></div>`).join('')+(streak()?`<div class=sm>🔥 ${streak()} أيام متتالية</div>`:'')}
+function add(){$('#m').innerHTML=`<div class=card><select id=ty><option>كتاب</option><option>بودكاست</option><option>فيديو</option><option>مقال</option><option>موضوع</option></select>
+<input id=ti placeholder="الاسم / العنوان"><label class=sm>ملف PDF أو نص (اختياري، أدق من الاسم فقط)</label><input type=file id=f accept=".pdf,.txt,.md">
+<textarea id=tx rows=5 placeholder="أو الصق نص/تفريغ الحلقة هنا (للبودكاست أو الفيديو)"></textarea><button id=go1>ابدأ</button><div id=pr class=sm></div></div>`;
+$('#go1').onclick=()=>run($('#go1'),async()=>{let title=$('#ti').value.trim(),text=$('#tx').value.trim();const f=$('#f').files[0];
+ if(f){if(!title)title=f.name.replace(/\.\w+$/,'');if(f.name.endsWith('.pdf')){const p=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;let t=[];for(let i=1;i<=p.numPages;i++){$('#pr').textContent=`قراءة صفحة ${i}/${p.numPages}`;const c=await(await p.getPage(i)).getTextContent();t.push(c.items.map(x=>x.str).join(' '))}text=t.join('\n');if(text.replace(/\s/g,'').length<200){alert("الملف يبدو صور (ممسوح ضوئيًا) ومفيهوش نص. جرب نسخة نصية أو اكتب الاسم فقط.");return}}else text=await f.text()}
+ if(!title){alert("اكتب العنوان");return}const d=D();d.sources.push({title,type:$('#ty').value,text,added:Date.now()});S(d);mark();src(d.sources.length-1)})}
+let cur=0;window.src=i=>{cur=i;const s=D().sources[i];$('#m').innerHTML=`<div class=card><b>${esc(s.title)}</b><div class=sm>${esc(s.type)} ${s.text?'· '+s.text.length+' حرف':'· من الاسم فقط (قد يخطئ)'}</div></div>
+<button id=a1>ملخص النقاط الرئيسية</button><button id=a2>اشرحلي فكرة</button><button id=a3>اختبرني</button><button id=a4>تكلم مع المرشد</button><button class=s id=a5>حذف</button><div id=o></div>`;
+$('#a1').onclick=()=>run($('#a1'),async()=>{const d=D(),t=await summarize(s);d.sources[i].summary=t;S(d);mark();$('#o').innerHTML=`<div class="card msg">${esc(t)}</div>`});
+$('#a2').onclick=()=>{$('#o').innerHTML=`<div class=card><input id=q placeholder="اكتب الفكرة أو الفصل"><select id=lv><option>بسّط</option><option>كأني مبتدئ</option><option>متعمق</option></select><button id=b>اشرح</button><div id=r class=msg></div></div>`;$('#b').onclick=()=>run($('#b'),async()=>{$('#r').textContent=await ai(`${ctx(s)}\n\nاشرح لي: ${$('#q').value} (المستوى: ${$('#lv').value}). مع مثال. وفي الآخر اسألني سؤال فهم واحد.`);mark()})};
+$('#a3').onclick=()=>quiz(i);$('#a4').onclick=()=>chat(i);$('#a5').onclick=()=>{if(confirm("حذف؟")){const d=D();d.sources.splice(i,1);S(d);go('lib')}}}
+async function quiz(i){const s=D().sources[i];$('#o').innerHTML='<div class=card>⏳ بجهز الأسئلة...</div>';
+ let qs;try{qs=JSON.parse(await ai(`${ctx(s)}\n\nاعمل 6 أسئلة اختبار (3 تذكر، 3 فهم) بصيغة JSON فقط: [{"q":"...","type":"تذكر|فهم","ideal":"الإجابة النموذجية المختصرة"}]`,{json:true}))}catch(e){$('#o').innerHTML=`<div class=warn>${errMsg(e)}</div>`;return}
+ let n=0,sc=[];const show=()=>{if(n>=qs.length){const d=D();(d.sources[i].scores=d.sources[i].scores||[]).push({t:Date.now(),s:sc.reduce((a,b)=>a+b,0),of:qs.length});S(d);mark();$('#o').innerHTML=`<div class=card>خلصت الاختبار: ${sc.reduce((a,b)=>a+b,0)} من ${qs.length}</div>`;return}
+  $('#o').innerHTML=`<div class=card><div class=sm>سؤال ${n+1} من ${qs.length} (${esc(qs[n].type||'')})</div><div class=msg>${esc(qs[n].q)}</div><textarea id=ans rows=3 placeholder="إجابتك بكلماتك"></textarea><button id=ck>تحقق</button><div id=fb class=msg></div></div>`;
+  $('#ck').onclick=()=>run($('#ck'),async()=>{const r=JSON.parse(await ai(`السؤال: ${qs[n].q}\nالإجابة النموذجية: ${qs[n].ideal}\nإجابة المستخدم: ${$('#ans').value}\nقيّم بصيغة JSON فقط: {"score":0 أو 0.5 أو 1,"feedback":"تصحيح مختصر وودي بالعربية"}`,{json:true}));sc.push(+r.score||0);$('#fb').innerHTML=esc(r.feedback)+`<br><b>النموذجية:</b> ${esc(qs[n].ideal)}<button id=nx>التالي</button>`;$('#nx').onclick=()=>{n++;show()}})};show()}
+function chat(i){const s=D().sources[i];const h=[];$('#o').innerHTML=`<div id=ch></div><textarea id=u rows=2 placeholder="اكتب رسالتك"></textarea><button id=snd>إرسال</button>`;
+ const add=(t,c)=>{$('#ch').insertAdjacentHTML('beforeend',`<div class="card msg ${c}">${esc(t)}</div>`)};
+ $('#snd').onclick=()=>run($('#snd'),async()=>{const u=$('#u').value.trim();if(!u)return;$('#u').value='';add(u,'me');h.push({role:"user",parts:[{text:(h.length?'':ctx(s)+'\n\n')+u}]});const r=await ai('',{history:h,sys:"أنت منتور وشريك رحلة تعلم. اشرح، اسأل المستخدم أسئلة تفكير، واختبر فهمه بلطف. اعتمد على المصدر المقدم ولا تخترع."});h.push({role:"model",parts:[{text:r}]});add(r,'');mark()})}
+function me(){const d=D();const rows=d.sources.map(s=>{const a=s.scores||[];const l=a[a.length-1];return `<div class=card>${esc(s.title)}<div class=sm>${l?`آخر اختبار ${l.s}/${l.of}`:'لم يُختبر بعد'}</div></div>`}).join('');
+ $('#m').innerHTML=`<div class=card>🔥 سلسلة: ${streak()} يوم · مصادر: ${d.sources.length}</div>${rows}<button id=ex class=s>تصدير نسخة احتياطية</button><input type=file id=im><div class=sm>استيراد نسخة احتياطية</div>`;
+ $('#ex').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(D())]));a.download='mentor-backup.json';a.click()};
+ $('#im').onchange=async e=>{S(JSON.parse(await e.target.files[0].text()));go('me')}}
+function set(){const c=cfg();$('#m').innerHTML=`<div class=card><div class=sm>مفتاح Gemini (بيتخزن على موبايلك بس)</div><input id=k type=password value="${esc(c.key)}"><div class=sm>الموديلات بالترتيب (سطر لكل موديل)</div><textarea id=ms rows=4>${esc(c.models.join('\n'))}</textarea><button id=sv>حفظ</button><button id=ts class=s>جرّب المفتاح</button><div id=r class=sm></div></div>`;
+ $('#sv').onclick=()=>{L.setItem('cfg',JSON.stringify({key:$('#k').value.trim(),models:$('#ms').value.split('\n').map(x=>x.trim()).filter(Boolean)}));$('#r').textContent='تم الحفظ'};
+ $('#ts').onclick=()=>{$('#sv').click();run($('#ts'),async()=>{$('#r').textContent=await ai('قل: تمام')})}}
+go(cfg().key?'lib':'set');if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
